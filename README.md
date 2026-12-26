@@ -27,23 +27,29 @@ The application uses a three-step Sarvam AI pipeline:
 ## Setup (Local)
 
 1. Clone the repository:
+
    ```bash
    git clone <your-repo-url>
    cd <your-repo-folder>
    ```
 
 2. Create a `.env` file in the project root (do **not** commit this file):
+
    ```env
    SARVAM_API_KEY=your_sarvam_api_key_here
    ```
 
 3. Make sure `.env` is listed in `.gitignore` **before** committing any changes.
-4. *(Dependency install and run commands will be added once the stack is set up.)*
+4. _(Dependency install and run commands will be added once the stack is set up.)_
 
 ## Tech Stack
 
 - **AI APIs:** Sarvam AI (`saaras:v4`, `sarvam-105b`, `bulbul:v4-flash`)
-- **App / Backend:** *TBD (to be updated during the build sprint)*
+- **App / Backend:** _TBD (to be updated during the build sprint)_
+
+## App Demo
+
+[Watch the RambleToDo demo](<RambleToDo Demo.mp4>)
 
 ## Note
 
