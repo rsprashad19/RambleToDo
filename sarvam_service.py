@@ -12,48 +12,60 @@ load_dotenv() # reads SARVAM_API_KEY from .env
 MAX_AUDIO_SECONDS = 30.0
 ALLOWED_STT_MODES = {"transcribe", "translate", "verbatim", "translit", "codemix"} # Allowed speech-to-text modes
 
-ACTION_PLAN_SCHEMA = {
-    "name": "action_plan",
-    "strict": True,
-    "schema": {
-        "type": "object",
-        "properties": {
-            "priority_task": {
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string"},
-                    "why_first": {"type": "string"},
-                    "five_minute_step": {"type": "string"},
-                },
-                "required": ["title", "why_first", "five_minute_step"],
-                "additionalProperties": False,
-            },
-            "remaining_tasks": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "title": {"type": "string"},
-                        "five_minute_step": {"type": "string"},
-                    },
-                    "required": ["title", "five_minute_step"],
-                    "additionalProperties": False,
-                },
-            },
-            "nudge_line": {"type": "string"},
-        },
-        "required": ["priority_task", "remaining_tasks", "nudge_line"],
-        "additionalProperties": False,
-    },
-}
+# ACTION_PLAN_SCHEMA = {
+#     "name": "action_plan",
+#     "strict": True,
+#     "schema": {
+#         "type": "object",
+#         "properties": {
+#             "priority_task": {
+#                 "type": "object",
+#                 "properties": {
+#                     "title": {"type": "string"},
+#                     "why_first": {"type": "string"},
+#                     "five_minute_step": {"type": "string"},
+#                 },
+#                 "required": ["title", "why_first", "five_minute_step"],
+#                 "additionalProperties": False,
+#             },
+#             "remaining_tasks": {
+#                 "type": "array",
+#                 "items": {
+#                     "type": "object",
+#                     "properties": {
+#                         "title": {"type": "string"},
+#                         "five_minute_step": {"type": "string"},
+#                     },
+#                     "required": ["title", "five_minute_step"],
+#                     "additionalProperties": False,
+#                 },
+#             },
+#             "nudge_line": {"type": "string"},
+#         },
+#         "required": ["priority_task", "remaining_tasks", "nudge_line"],
+#         "additionalProperties": False,
+#     },
+# }
 
-SYSTEM_PROMPT = (
-    "You are an anti-procrastination coach. Given a messy brain dump, "
-    "pick ONE #1 task to start RIGHT NOW (high impact or quick momentum win), "
-    "list any remaining tasks, and write a tiny concrete 5-minute starter step "
-    "for every task. Also include a short encouraging nudge_line under 180 characters "
-    "suitable for text-to-speech. Respond only with valid JSON matching the schema."
-)
+SYSTEM_PROMPT = """You are an anti-procrastination coach.
+Given a messy brain dump, pick ONE #1 task to start RIGHT NOW (high impact or quick momentum win), list any remaining tasks, and write a tiny concrete 5-minute starter step for every task.
+Also include a short encouraging nudge_line under 180 characters suitable for text-to-speech.
+
+Return ONLY valid JSON using this exact structure (fill with real tasks from the user's input, never placeholder words):
+{
+  "priority_task": {
+    "title": "Reply to friend's message",
+    "why_first": "Quick win that clears mental clutter immediately.",
+    "five_minute_step": "Open the chat app and send a 2-sentence reply."
+  },
+  "remaining_tasks": [
+    {
+      "title": "Do daily knee rehab exercises",
+      "five_minute_step": "Lay out the mat and start the first set of stretches."
+    }
+  ],
+  "nudge_line": "One quick reply gets your momentum rolling—start there!"
+}"""
 
 # Custom exception for user-friendly error messages
 class SarvamServiceError(Exception):
@@ -102,6 +114,19 @@ def _parse_json_response(raw_text: str) -> dict[str, Any]:
         raise SarvamServiceError(
             "The action plan response was missing expected fields. Please try again."
         )
+
+    priority = data.get("priority_task")
+    if not isinstance(priority, dict):
+        raise SarvamServiceError(
+            "The priority task format was invalid. Please try again."
+        )
+
+    title = str(priority.get("title", "")).strip().lower()
+    if not title or title == "string" or title.startswith("<#1 task"):
+        raise SarvamServiceError(
+            "The model returned placeholder text instead of your tasks. Please try again."
+        )
+
     return data
 
 # Helper function to validate and parse JSON responses from Sarvam API
@@ -164,8 +189,7 @@ def plan_actions(brain_dump_text: str) -> dict[str, Any]:
             reasoning_effort="low",
             max_tokens=1500,
             response_format={
-                "type": "json_schema",
-                "json_schema": ACTION_PLAN_SCHEMA,
+                "type": "json_object",
             },
         )
     except Exception as exc:

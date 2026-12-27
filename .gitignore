@@ -23,3 +23,5 @@ dist/
 Thumbs.db
 hackathon_workspace_setup.txt
 hackathon_kickoff.png
+.agents
+.claude
