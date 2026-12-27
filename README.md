@@ -1,4 +1,4 @@
-﻿# Brain-Dump to Action Plan (Voice-to-Task Agent)
+﻿# RambleToDo (Voice-to-Task Agent)
 
 A voice-first anti-procrastination tool built for the **Stop Procrastinating** track of the **Sarvam AI Year-End Hackathon** (`#SarvamYearEndHackathon`).
 
