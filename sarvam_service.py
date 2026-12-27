@@ -2,6 +2,7 @@ import io
 import json
 import os
 import wave
+import base64
 from typing import Any
 
 from dotenv import load_dotenv
@@ -11,6 +12,14 @@ load_dotenv() # reads SARVAM_API_KEY from .env
 
 MAX_AUDIO_SECONDS = 30.0
 ALLOWED_STT_MODES = {"transcribe", "translate", "verbatim", "translit", "codemix"} # Allowed speech-to-text modes
+MAX_TTS_CHARS = 250
+ALLOWED_TTS_LANGUAGES = {"en-IN", "hi-IN", "ta-IN"}
+DEFAULT_TTS_SPEAKERS = {
+    "en-IN": "simran_en_customer",
+    "hi-IN": "kavya_hi_conversational",
+    # Cross-lingual persona works for ta-IN; swap with a Tamil v4 persona from docs.sarvam.ai if preferred
+    "ta-IN": "kavya_hi_conversational",
+}
 
 # ACTION_PLAN_SCHEMA = {
 #     "name": "action_plan",
@@ -197,3 +206,48 @@ def plan_actions(brain_dump_text: str) -> dict[str, Any]:
 
     content = response.choices[0].message.content or ""
     return _parse_json_response(content)
+
+# Helper function to synthesize a short spoken nudge using Bulbul v4 Flash
+def synthesize_nudge(
+    text: str,
+    language_code: str = "en-IN",
+    speaker: str | None = None,
+) -> bytes:
+    """Convert a short motivational nudge into in-memory WAV bytes using Bulbul v4 Flash."""
+    cleaned_text = (text or "").strip()
+    if not cleaned_text:
+        raise SarvamServiceError("No nudge text is available to synthesize.")
+
+    if language_code not in ALLOWED_TTS_LANGUAGES:
+        raise SarvamServiceError(
+            f"Unsupported TTS language: {language_code}. "
+            "Use an Indian BCP-47 code such as en-IN, hi-IN, or ta-IN."
+        )
+
+    if len(cleaned_text) > MAX_TTS_CHARS:
+        truncated = cleaned_text[:MAX_TTS_CHARS].rsplit(" ", 1)[0].strip()
+        cleaned_text = truncated or cleaned_text[:MAX_TTS_CHARS]
+
+    selected_speaker = (speaker or "").strip() or DEFAULT_TTS_SPEAKERS[language_code]
+    client = _get_client()
+
+    try:
+        response = client.text_to_speech.convert(
+            text=cleaned_text,
+            language_code=language_code,
+            model="bulbul:v4-flash",
+            speaker=selected_speaker,
+        )
+    except Exception as exc:
+        raise SarvamServiceError(f"Voice nudge synthesis failed: {exc}") from exc
+
+    audios = getattr(response, "audios", None) or []
+    if not audios:
+        raise SarvamServiceError(
+            "Bulbul v4 Flash did not return any audio. Please try again."
+        )
+
+    try:
+        return base64.b64decode(audios[0])
+    except Exception as exc:
+        raise SarvamServiceError(f"Failed to decode voice nudge audio: {exc}") from exc

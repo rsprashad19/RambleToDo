@@ -3,7 +3,7 @@ import json
 import streamlit as st
 import streamlit.components.v1 as components
 
-from sarvam_service import plan_actions, transcribe_audio
+from sarvam_service import plan_actions, transcribe_audio, synthesize_nudge
 
 st.set_page_config(
     page_title="RambleToDo · Sarvam AI",
@@ -339,6 +339,7 @@ st.session_state.setdefault("transcript", None)
 st.session_state.setdefault("plan", None)
 st.session_state.setdefault("plan_id", 0)
 st.session_state.setdefault("error_msg", None)
+st.session_state.setdefault("nudge_audio", None)
 
 
 # ---------- Header ----------
@@ -351,7 +352,7 @@ st.markdown(
   <div class="chip-row">
     <span class="model-chip active">● saaras:v4 · Voice STT</span>
     <span class="model-chip active">● sarvam-105b · Action Planner</span>
-    <span class="model-chip">○ bulbul:v4-flash · Day 3 Voice Nudge</span>
+    <span class="model-chip active">● bulbul:v4-flash · Voice Nudge</span>
   </div>
 </div>
 """,
@@ -422,6 +423,7 @@ if run_clicked:
                 raw_plan = plan_actions(brain_dump)
                 st.session_state.plan = normalize_plan(raw_plan)
                 st.session_state.plan_id += 1
+                st.session_state.nudge_audio = None
                 status.update(label="Action plan locked in!", state="complete", expanded=False)
 
         except Exception as exc:
@@ -485,12 +487,43 @@ if plan:
     safe_nudge = html.escape(plan["nudge"])
     st.markdown(
         f'<div class="nudge-box">'
-        f'<div class="card-label violet">Day 3 Voice Nudge Preview · bulbul:v4-flash</div>'
+        f'<div class="card-label violet">Voice Nudge · bulbul:v4-flash</div>'
         f'<div>“{safe_nudge}”</div></div>',
         unsafe_allow_html=True,
     )
 
+    VOICE_OPTIONS = {
+        "English (en-IN)": ("en-IN", "simran_en_customer"),
+        "Hindi (hi-IN)": ("hi-IN", "kavya_hi_conversational"),
+    }
+    col_voice, col_play = st.columns([1.4, 1])
+    with col_voice:
+        voice_choice = st.selectbox(
+            "Voice",
+            options=list(VOICE_OPTIONS.keys()),
+            key=f"nudge_voice_{pid}",
+            label_visibility="collapsed",
+        )
+    with col_play:
+        play_clicked = st.button("🔊 Play Voice Nudge", key=f"play_nudge_{pid}", use_container_width=True)
+
+    if play_clicked:
+        lang_code, speaker_id = VOICE_OPTIONS[voice_choice]
+        with st.spinner("Generating voice nudge..."):
+            try:
+                st.session_state.nudge_audio = synthesize_nudge(
+                    plan["nudge"],
+                    language_code=lang_code,
+                    speaker=speaker_id,
+                )
+            except Exception as exc:
+                st.error(f"Could not generate voice nudge: {exc}")
+
+    if st.session_state.nudge_audio:
+        st.audio(st.session_state.nudge_audio, format="audio/wav")
+
     if st.button("🔄 Start a Fresh Brain Dump", use_container_width=False):
         st.session_state.transcript = None
         st.session_state.plan = None
+        st.session_state.nudge_audio = None
         st.rerun()
