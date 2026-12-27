@@ -49,7 +49,7 @@ The application uses a three-step Sarvam AI pipeline:
 
 ## App Demo
 
-[Watch the RambleToDo demo](<RambleToDo Demo.mp4>)
+[Watch the RambleToDo demo](<RambleToDo demo.mp4>)
 
 ## Note
 
