@@ -1,9 +1,11 @@
 import html
 import json
+from typing import Any
 import streamlit as st
 import streamlit.components.v1 as components
 
-from sarvam_service import plan_actions, transcribe_audio, synthesize_nudge
+from sarvam_service import plan_actions, break_down_task, transcribe_audio, synthesize_nudge
+import auth_db
 
 st.set_page_config(
     page_title="RambleToDo · Sarvam AI",
@@ -11,6 +13,14 @@ st.set_page_config(
     layout="centered",
     initial_sidebar_state="collapsed",
 )
+
+@st.cache_resource
+def _bootstrap_db() -> bool:
+    auth_db.init_db()
+    return True
+
+
+_bootstrap_db()
 
 # ---------- Futuristic Glassmorphic Styling ----------
 st.markdown(
@@ -175,6 +185,34 @@ st.markdown(
   margin-top: 0.8rem;
 }
 
+.meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 0.55rem;
+}
+
+.badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(2, 6, 23, 0.65);
+  color: #CBD5E1;
+}
+
+.badge-easy { border-color: rgba(52, 211, 153, 0.5); color: #6EE7B7; }
+.badge-medium { border-color: rgba(251, 191, 36, 0.5); color: #FDE68A; }
+.badge-hard { border-color: rgba(248, 113, 113, 0.5); color: #FCA5A5; }
+
+.context-text {
+  color: #CBD5E1;
+  font-size: 0.90rem;
+  margin: 0.35rem 0 0.7rem;
+  line-height: 1.45;
+}
+
 div.stButton > button[kind="primary"] {
   background: linear-gradient(90deg, #00D2FF 0%, #7C3AED 100%);
   color: #FFFFFF;
@@ -199,6 +237,53 @@ div.stButton > button[kind="primary"]:hover {
 
 
 # ---------- Helper: Normalize JSON from sarvam_service.py ----------
+def _normalize_task(item: Any, fallback_title: str) -> dict:
+    if not isinstance(item, dict):
+        item = {"title": str(item or fallback_title)}
+
+    diff = str(item.get("difficulty") or "Medium").strip().capitalize()
+    if diff not in {"Easy", "Medium", "Hard"}:
+        diff = "Medium"
+
+    try:
+        est_mins = max(1, int(item.get("estimated_minutes") or 15))
+    except (TypeError, ValueError):
+        est_mins = 15
+
+    first_step = str(
+        item.get("first_5_min_step")
+        or item.get("five_minute_step")
+        or item.get("first_minute_step")
+        or item.get("first_step")
+        or item.get("starter_step")
+        or "Set a 5-minute timer and do just the first tiny action."
+    ).strip()
+
+    raw_steps = item.get("sub_steps") or []
+    if isinstance(raw_steps, str):
+        raw_steps = [raw_steps]
+    elif not isinstance(raw_steps, list):
+        raw_steps = []
+    sub_steps = [str(s).strip() for s in raw_steps if str(s).strip()]
+    if not sub_steps:
+        sub_steps = [first_step]
+
+    return {
+        "title": str(item.get("title") or item.get("task") or fallback_title).strip(),
+        "difficulty": diff,
+        "estimated_minutes": est_mins,
+        "context": str(item.get("context") or item.get("why_first") or item.get("reason") or "").strip(),
+        "first_5_min_step": first_step,
+        "sub_steps": sub_steps,
+        "completion_tip": str(
+            item.get("completion_tip")
+            or item.get("quick_win_nudge")
+            or "Momentum unlocked—keep rolling!"
+        ).strip(),
+        "version": 0,
+    }
+
+
 def normalize_plan(raw) -> dict:
     """Accept a dict or JSON string and map common field names cleanly."""
     if isinstance(raw, str):
@@ -214,40 +299,19 @@ def normalize_plan(raw) -> dict:
         or raw.get("primary_task")
         or raw.get("number_one_task")
     )
+    priority_task = _normalize_task(top, "Start your smallest high-impact task")
 
-    if isinstance(top, dict):
-        top_title = top.get("title") or top.get("task") or str(top)
-        first_step = (
-            top.get("first_minute_step")
-            or top.get("first_step")
-            or top.get("five_min_step")
-            or top.get("starter_step")
-            or raw.get("first_step")
-            or "Open the file or app you need and write one bullet line."
-        )
-        reason = top.get("why_first") or top.get("reason") or top.get("why") or raw.get("reason") or ""
-    else:
-        top_title = str(top or "Start your smallest high-impact task")
-        first_step = (
-            raw.get("first_step")
-            or raw.get("five_min_step")
-            or raw.get("starter_step")
-            or "Set a 5-minute timer and do just the first tiny action."
-        )
-        reason = raw.get("reason") or raw.get("why") or ""
-
-    remaining_raw = raw.get("remaining_tasks") or raw.get("other_tasks") or raw.get("tasks") or []
-    remaining = []
-    for item in remaining_raw:
-        if isinstance(item, dict):
-            remaining.append(
-                {
-                    "title": item.get("title") or item.get("task") or "Task",
-                    "step": item.get("five_minute_step") or item.get("first_step") or item.get("five_min_step") or item.get("starter_step") or "",
-                }
-            )
-        else:
-            remaining.append({"title": str(item), "step": ""})
+    remaining_raw = (
+        raw["remaining_tasks"]
+        if "remaining_tasks" in raw
+        else (raw.get("other_tasks") or raw.get("tasks") or [])
+    )
+    if not isinstance(remaining_raw, list):
+        remaining_raw = []
+    remaining = [
+        _normalize_task(item, f"Task {idx + 1}")
+        for idx, item in enumerate(remaining_raw)
+    ]
 
     nudge = (
         raw.get("nudge_line")
@@ -258,13 +322,10 @@ def normalize_plan(raw) -> dict:
     )
 
     return {
-        "top_title": str(top_title),
-        "first_step": str(first_step),
-        "reason": str(reason),
+        "priority_task": priority_task,
         "remaining": remaining,
         "nudge": str(nudge),
     }
-
 
 def render_focus_timer(seconds: int = 300) -> None:
     """Client-side 5-minute focus timer (zero Streamlit reruns / zero API calls)."""
@@ -340,6 +401,13 @@ st.session_state.setdefault("plan", None)
 st.session_state.setdefault("plan_id", 0)
 st.session_state.setdefault("error_msg", None)
 st.session_state.setdefault("nudge_audio", None)
+st.session_state.setdefault("celebrated_tasks", set())
+st.session_state.setdefault("celebrated_all", False)
+st.session_state.setdefault("user", None)
+st.session_state.setdefault("auth_mode", None)  # None | "local" | "google" | "guest"
+st.session_state.setdefault("db_plan_id", None)
+st.session_state.setdefault("task_rows", [])
+st.session_state.setdefault("load_seq", 0)
 
 
 # ---------- Header ----------
@@ -359,6 +427,163 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+def _google_oauth_configured() -> bool:
+    try:
+        auth = st.secrets.get("auth", {})
+        cfg = auth["google"] if "google" in auth else auth
+        cid = str(cfg.get("client_id", ""))
+        csec = str(cfg.get("client_secret", ""))
+        return bool(
+            cid and csec
+            and not cid.startswith("YOUR_GOOGLE_")
+            and not csec.startswith("YOUR_GOOGLE_")
+        )
+    except Exception:
+        return False
+
+
+def _clear_active_plan() -> None:
+    st.session_state.transcript = None
+    st.session_state.plan = None
+    st.session_state.db_plan_id = None
+    st.session_state.task_rows = []
+    st.session_state.nudge_audio = None
+    st.session_state.celebrated_tasks = set()
+    st.session_state.celebrated_all = False
+
+
+# Sync Streamlit native Google OIDC login if active
+if st.session_state.auth_mode is None and _google_oauth_configured():
+    try:
+        email = getattr(st.user, "email", "") or ""
+        if getattr(st.user, "is_logged_in", False) and email:
+          st.session_state.user = auth_db.upsert_google_user(
+              getattr(st.user, "name", "") or "",
+              email,
+          )
+          st.session_state.auth_mode = "google"
+    except Exception:
+        pass
+
+# ---------- Auth Gate (with 1-Click Guest Demo Mode) ----------
+if st.session_state.auth_mode is None:
+    st.markdown(
+        '<div class="glass-card">'
+        '<div class="card-label">Sign in to save your focus history</div>'
+        '<div style="color:#94A3B8; font-size:0.88rem;">'
+        'Create an account to keep your tasks across refreshes, or jump straight into Guest Demo Mode.</div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+    tab_login, tab_signup = st.tabs(["🔑 Log In", "✨ Create Account"])
+
+    with tab_login:
+        with st.form("login_form"):
+            login_email = st.text_input("Email")
+            login_pw = st.text_input("Password", type="password")
+            login_submitted = st.form_submit_button("Log In", type="primary", use_container_width=True)
+        if login_submitted:
+            user, err = auth_db.authenticate_local_user(login_email, login_pw)
+            if err:
+                st.error(err)
+            else:
+                st.session_state.user = user
+                st.session_state.auth_mode = "local"
+                st.rerun()
+
+    with tab_signup:
+        with st.form("signup_form"):
+            reg_name = st.text_input("Name")
+            reg_email = st.text_input("Email")
+            reg_pw = st.text_input("Password (min 8 chars)", type="password")
+            reg_submitted = st.form_submit_button("Create Account", type="primary", use_container_width=True)
+        if reg_submitted:
+            try:
+                user = auth_db.create_local_user(reg_name, reg_email, reg_pw)
+                st.session_state.user = user
+                st.session_state.auth_mode = "local"
+                st.rerun()
+            except ValueError as exc:
+                st.error(str(exc))
+
+    col_google, col_guest = st.columns(2)
+    with col_google:
+        if _google_oauth_configured():
+            if st.button("Continue with Google", use_container_width=True):
+                provider = "google" if "google" in st.secrets.get("auth", {}) else None
+                st.login(provider) if provider else st.login()
+        else:
+            st.button(
+                "Continue with Google (setup pending)",
+                disabled=True,
+                use_container_width=True,
+                help="Configure [auth] in .streamlit/secrets.toml to enable Google OAuth.",
+            )
+    with col_guest:
+        if st.button("🚀 Continue as Guest (Demo)", use_container_width=True):
+            st.session_state.user = None
+            st.session_state.auth_mode = "guest"
+            st.rerun()
+
+    st.stop()
+
+# ---------- Sidebar: Account & Saved History ----------
+active_user = st.session_state.user
+with st.sidebar:
+    if active_user:
+        st.markdown(f"**Signed in as {active_user['name']}**")
+        st.caption(f"{active_user['email']} · {active_user['auth_provider']}")
+        if st.button("Sign Out", use_container_width=True):
+            was_google = st.session_state.auth_mode == "google"
+            st.session_state.user = None
+            st.session_state.auth_mode = None
+            _clear_active_plan()
+            if was_google:
+                st.logout()
+            st.rerun()
+
+        st.divider()
+        st.subheader("Saved History")
+        history = auth_db.get_user_plans(active_user["id"], limit=15)
+        if not history:
+            st.caption("No saved action plans yet.")
+        for item in history:
+            title = item["top_task_title"] or "Untitled plan"
+            label = f"{title[:28]} ({item['completed_tasks']}/{item['total_tasks']})"
+            if st.button(label, key=f"load_plan_{item['id']}", use_container_width=True):
+                loaded = auth_db.get_plan_with_tasks(item["id"], active_user["id"])
+                if loaded:
+                    st.session_state.db_plan_id = loaded["id"]
+                    st.session_state.load_seq += 1
+                    st.session_state.plan = normalize_plan(loaded["plan"])
+                    st.session_state.transcript = loaded["transcript"]
+                    st.session_state.task_rows = loaded["tasks"]
+                    st.session_state.nudge_audio = None
+                    st.session_state.celebrated_all = False
+                    st.session_state.celebrated_tasks = {
+                        "top" if t["task_index"] == 0 else f"rem_{t['task_index'] - 1}"
+                        for t in loaded["tasks"]
+                        if t["is_completed"]
+                    }
+                    st.rerun()
+        st.divider()
+        st.subheader("Completed Tasks")
+        completed = auth_db.get_completed_tasks(active_user["id"], limit=20)
+        if not completed:
+            st.caption("Complete all sub-steps on a task to log your wins here.")
+        for task in completed:
+            done_date = (task["completed_at"] or "")[:10]
+            st.markdown(
+                f"✅ **{task['title']}**  \n"
+                f"`{task['difficulty']}` · ~{task['estimated_minutes']}m · {done_date}"
+            )
+    else:
+        st.markdown("**Guest Demo Mode**")
+        st.caption("Plans are kept in this session only.")
+        if st.button("Sign In / Create Account", use_container_width=True):
+            st.session_state.auth_mode = None
+            _clear_active_plan()
+            st.rerun()
 
 # ---------- Input Studio ----------
 tab_voice, tab_text = st.tabs(["🎙️ Voice Dump (max 30s)", "⌨️ Type / Paste"])
@@ -393,6 +618,23 @@ with col_tip:
         '🛡️ Credits safe: API runs <strong>only</strong> when you click the button below.</div>',
         unsafe_allow_html=True,
     )
+col_energy, col_friction = st.columns([1.3, 1])
+
+with col_energy:
+    energy_level = st.segmented_control(
+        "Current Energy",
+        options=["Low energy", "Steady", "Deep focus"],
+        default="Steady",
+        key="energy_level_input",
+    )
+    energy_level = energy_level or "Steady"
+
+with col_friction:
+    friction_tag = st.selectbox(
+        "Stuck? Why am I avoiding this?",
+        options=["None", "Unclear", "Too big", "Boring", "Tired"],
+        key="friction_tag_input",
+    )
 
 run_clicked = st.button("⚡ Build My Action Plan", type="primary", use_container_width=True)
 
@@ -420,10 +662,30 @@ if run_clicked:
                     st.session_state.transcript = None
 
                 st.write("🧠 Prioritizing tasks & crafting 5-minute step with **Sarvam 105B**...")
-                raw_plan = plan_actions(brain_dump)
-                st.session_state.plan = normalize_plan(raw_plan)
-                st.session_state.plan_id += 1
+                raw_plan = plan_actions(
+                    brain_dump,
+                    energy_level=energy_level,
+                    friction_tag=friction_tag,
+                )
+                normalized = normalize_plan(raw_plan)
+                st.session_state.plan = normalized
                 st.session_state.nudge_audio = None
+                st.session_state.celebrated_tasks = set()
+                st.session_state.celebrated_all = False
+
+                if st.session_state.user:
+                    db_plan_id = auth_db.save_plan(
+                        st.session_state.user["id"],
+                        brain_dump,  # non-empty for both voice and typed input
+                        normalized,
+                    )
+                    loaded = auth_db.get_plan_with_tasks(db_plan_id, st.session_state.user["id"])
+                    st.session_state.db_plan_id = db_plan_id
+                    st.session_state.task_rows = loaded["tasks"] if loaded else []
+                else:
+                    st.session_state.db_plan_id = None
+                    st.session_state.task_rows = []
+                    st.session_state.plan_id += 1
                 status.update(label="Action plan locked in!", state="complete", expanded=False)
 
         except Exception as exc:
@@ -440,7 +702,11 @@ if run_clicked:
 # ---------- Results Dashboard (Cached in session_state) ----------
 plan = st.session_state.plan
 if plan:
-    pid = st.session_state.plan_id
+    pid = (
+        f"db_{st.session_state.db_plan_id}_{st.session_state.load_seq}"
+        if st.session_state.db_plan_id is not None
+        else f"guest_{st.session_state.plan_id}"
+    )
 
     if st.session_state.transcript:
         safe_tx = html.escape(st.session_state.transcript)
@@ -451,37 +717,127 @@ if plan:
             unsafe_allow_html=True,
         )
 
-    safe_top = html.escape(plan["top_title"])
-    safe_step = html.escape(plan["first_step"])
-    safe_reason = f'<p style="color:#94A3B8; font-size:0.86rem; margin:0.55rem 0 0;">{html.escape(plan["reason"])}</p>' if plan["reason"] else ""
+    top_task = plan["priority_task"]
+    diff_cls = f"badge-{top_task['difficulty'].lower()}"
+    safe_top = html.escape(top_task["title"])
+    safe_step = html.escape(top_task["first_5_min_step"])
+    safe_ctx = (
+        f'<div class="context-text">{html.escape(top_task["context"])}</div>'
+        if top_task["context"]
+        else ""
+    )
 
     st.markdown(
         f'<div class="priority-card">'
         f'<div class="card-label">🎯 #1 Task to Start RIGHT NOW</div>'
         f'<div class="priority-title">{safe_top}</div>'
+        f'<div class="meta-row">'
+        f'<span class="badge {diff_cls}">{html.escape(top_task["difficulty"])}</span>'
+        f'<span class="badge">⏱️ ~{top_task["estimated_minutes"]} min</span>'
+        f'</div>'
+        f'{safe_ctx}'
         f'<div class="step-box"><strong>First 5-minute step:</strong> {safe_step}</div>'
-        f'{safe_reason}</div>',
+        f'</div>',
         unsafe_allow_html=True,
     )
 
     render_focus_timer(300)
 
-    # Interactive Momentum Tracker (never re-calls API)
-    top_done = st.checkbox("Mark #1 5-minute starter step done", key=f"done_top_{pid}")
-    remaining_done = []
+    total_steps = 0
+    completed_steps = 0
+    active_friction = st.session_state.get("friction_tag_input", "None")
+
+    task_rows_by_idx = {row["task_index"]: row for row in st.session_state.task_rows}
+
+    def _render_task_controls(task: dict, task_key: str, task_index: int) -> tuple[int, int]:
+        steps = task["sub_steps"]
+        ver = task.get("version", 0)
+        task_row = task_rows_by_idx.get(task_index)
+        saved_state = (
+            list(task_row["substeps_state"])
+            if task_row and len(task_row.get("substeps_state", [])) == len(steps)
+            else [False] * len(steps)
+        )
+
+        new_state: list[bool] = []
+        for s_idx, step_text in enumerate(steps):
+            checked = st.checkbox(
+                step_text,
+                value=saved_state[s_idx],
+                key=f"step_{pid}_{task_key}_v{ver}_{s_idx}",
+            )
+            new_state.append(checked)
+
+        checked_count = sum(1 for v in new_state if v)
+
+        if task_row and active_user and new_state != saved_state:
+            now_completed = len(new_state) > 0 and all(new_state)
+            task_row["substeps_state"] = new_state
+            task_row["is_completed"] = now_completed
+            auth_db.update_task_progress(task_row["id"], active_user["id"], new_state, now_completed)
+
+        if steps and checked_count == len(steps) and task_key not in st.session_state.celebrated_tasks:
+            st.session_state.celebrated_tasks.add(task_key)
+            st.toast(f"✅ {task['title']} — {task['completion_tip']}")
+
+        col_tip, col_break = st.columns([1.6, 1])
+        with col_tip:
+            st.caption(f"💡 {task['completion_tip']}")
+        with col_break:
+            if st.button("🔨 Break down further", key=f"break_{pid}_{task_key}", use_container_width=True):
+                with st.spinner("Splitting into 2-minute micro-steps..."):
+                    try:
+                        new_steps = break_down_task(
+                            task["title"],
+                            context=task["context"],
+                            friction_tag=active_friction,
+                        )
+                        task["sub_steps"] = new_steps
+                        task["version"] = ver + 1
+                        if active_user and st.session_state.db_plan_id is not None:
+                            auth_db.update_task_substeps_definition(
+                                st.session_state.db_plan_id,
+                                active_user["id"],
+                                task_index,
+                                st.session_state.plan,
+                                len(new_steps),
+                            )
+                            if task_row:
+                                task_row["substeps_state"] = [False] * len(new_steps)
+                                task_row["is_completed"] = False
+                        st.session_state.celebrated_tasks.discard(task_key)
+                        st.session_state.celebrated_all = False
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Could not break down task: {exc}")
+        return len(steps), checked_count
+    
+    st.markdown("**Action Steps**")
+    t_s, c_s = _render_task_controls(top_task, "top", 0)
+    total_steps += t_s
+    completed_steps += c_s
 
     if plan["remaining"]:
-        st.markdown("#### 🗂️ Up Next")
+        rem_mins = sum(item["estimated_minutes"] for item in plan["remaining"])
+        st.markdown(f"#### 🗂️ Up Next ({len(plan['remaining'])} tasks · ~{rem_mins}m total)")
         for idx, item in enumerate(plan["remaining"]):
-            label = item["title"]
-            if item["step"]:
-                label = f"{item['title']} — *{item['step']}*"
-            remaining_done.append(st.checkbox(label, key=f"done_{pid}_{idx}"))
+            exp_label = f"{item['title']} · {item['difficulty']} · ~{item['estimated_minutes']}m"
+            with st.expander(exp_label, expanded=False):
+                if item["context"]:
+                    st.write(item["context"])
+                st.info(f"**First 5-minute step:** {item['first_5_min_step']}")
+                t_s, c_s = _render_task_controls(item, f"rem_{idx}", idx + 1)
+                total_steps += t_s
+                completed_steps += c_s
 
-    total_items = 1 + len(remaining_done)
-    completed = int(top_done) + sum(int(x) for x in remaining_done)
-    st.progress(completed / total_items, text=f"Momentum: {completed}/{total_items} completed")
-    if completed == total_items:
+    safe_total = max(total_steps, 1)
+    st.progress(
+        completed_steps / safe_total,
+        text=f"Momentum: {completed_steps}/{total_steps} sub-steps completed",
+    )
+    if total_steps > 0 and completed_steps == total_steps and not st.session_state.celebrated_all:
+        st.session_state.celebrated_all = True
+        st.balloons()
         st.toast("All tasks cleared! Great focus streak ⚡")
 
     safe_nudge = html.escape(plan["nudge"])
@@ -523,7 +879,5 @@ if plan:
         st.audio(st.session_state.nudge_audio, format="audio/wav")
 
     if st.button("🔄 Start a Fresh Brain Dump", use_container_width=False):
-        st.session_state.transcript = None
-        st.session_state.plan = None
-        st.session_state.nudge_audio = None
+        _clear_active_plan()
         st.rerun()

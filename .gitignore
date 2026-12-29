@@ -25,3 +25,7 @@ hackathon_workspace_setup.txt
 hackathon_kickoff.png
 .agents
 .claude
+.\.streamlit\secrets.toml
+*.db
+.streamlit/secrets.toml
+*.db *.db-wal *.db-shm
