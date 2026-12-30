@@ -299,11 +299,10 @@ def transcribe_audio(
 
     client = _get_client()
     audio_file = io.BytesIO(audio_bytes)
-    audio_file.name = "brain_dump.wav"
 
     try:
         response = client.speech_to_text.transcribe(
-            file=audio_file,
+            file=("brain_dump.wav", audio_file, "audio/wav"),
             model="saaras:v4",
             mode=mode,
             language_code=language_code,
